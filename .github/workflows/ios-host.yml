@@ -33,14 +33,20 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build \
             CODE_SIGNING_ALLOWED=NO \
-      - name: Package dylib
+      - name: Package iOS host binary
         run: |
+          set -euo pipefail
+          PRODUCTS="ios-host/.build/Build/Products/Release-iphoneos"
+          FRAMEWORK="$(find "$PRODUCTS" -type d -name 'PopkaDisplayHost.framework' -print -quit)"
+          test -n "$FRAMEWORK"
+          test -s "$FRAMEWORK/PopkaDisplayHost"
           mkdir -p artifact
-          find ios-host/.build/Build/Products/Release-iphoneos -name 'libPopkaDisplayHost.dylib' -print -quit | \
-            xargs -I{} cp "{}" artifact/
-          test -s artifact/libPopkaDisplayHost.dylib
+          cp -R "$FRAMEWORK" artifact/
+          cp "$FRAMEWORK/PopkaDisplayHost" artifact/PopkaDisplayHost.dylib
+          file artifact/PopkaDisplayHost.dylib
+          xcrun lipo -info artifact/PopkaDisplayHost.dylib
           cp ios-host/README-RU.md artifact/
-          cd artifact && zip -9 ../PopkaDisplay-iOS-Host.zip *
+          cd artifact && zip -9 -r ../PopkaDisplay-iOS-Host.zip *
       - uses: actions/upload-artifact@v4
         with:
           name: PopkaDisplay-iOS-Host
