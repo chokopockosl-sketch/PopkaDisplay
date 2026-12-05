@@ -23,7 +23,12 @@ final class TestFinger extends BroadcastReceiver {
     TestFinger(Touch touch) { this.touch = touch; }
 
     void register(Context c) {
-        c.registerReceiver(this, new IntentFilter(ACTION), "android.permission.DUMP", h);
+        IntentFilter filter = new IntentFilter(ACTION);
+        // Android 13+ требует явный флаг. Receiver доступен adb/shell, но защищён permission DUMP.
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            c.registerReceiver(this, filter, "android.permission.DUMP", h, Context.RECEIVER_EXPORTED);
+        else
+            c.registerReceiver(this, filter, "android.permission.DUMP", h);
     }
 
     @Override public void onReceive(Context c, Intent i) {
