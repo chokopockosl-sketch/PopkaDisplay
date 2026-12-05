@@ -23,6 +23,9 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
+        with:
+          # Пакет "tools" устарел и удалён из новых Android SDK repositories.
+          packages: "platform-tools"
       - name: Install Android SDK components
         run: sdkmanager "platforms;android-34" "build-tools;35.0.0"
       - name: Build tablet APK
