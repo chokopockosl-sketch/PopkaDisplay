@@ -44,8 +44,10 @@ final class VideoDecoder {
     private boolean released;
 
     private static final class Frame {
-        final byte[] data; final int len; final long pts; final boolean key;
-        Frame(byte[] data, int len, long pts, boolean key) { this.data = data; this.len = len; this.pts = pts; this.key = key; }
+        final byte[] data; final int len; final long pts, queuedAtNs; final boolean key;
+        Frame(byte[] data, int len, long pts, boolean key, long queuedAtNs) {
+            this.data = data; this.len = len; this.pts = pts; this.key = key; this.queuedAtNs = queuedAtNs;
+        }
     }
 
     VideoDecoder(Surface surface, int width, int height, int fps, int operatingRate, Release release, Listener listener) throws Exception {
@@ -113,7 +115,7 @@ final class VideoDecoder {
         final long at = System.nanoTime();
         handler.post(() -> {
             path.queued(ptsUs, at);
-            pending.add(new Frame(data, len, ptsUs, key));
+            pending.add(new Frame(data, len, ptsUs, key, at));
             drain();
         });
     }
@@ -172,8 +174,12 @@ final class VideoDecoder {
         void report() {
             if (released) return;
             if (nIn > 0) {
-                Log.i(TAG, String.format("кадров %d/с; распаковка %s; подача → экран %s; показано %d; шаг показа 1/2/3/4+ обновления: %d/%d/%d/%d",
-                        nIn, stat(dec, nDec), stat(total, nShown), nShown, steps[0], steps[1], steps[2], steps[3]));
+                Frame oldest = pending.peekFirst();
+                int backlog = pending.size();
+                long oldestMs = oldest == null ? 0 : Math.max(0, (System.nanoTime() - oldest.queuedAtNs) / 1_000_000L);
+                Log.i(TAG, String.format("кадров %d/с; распаковка %s; подача → экран %s; показано %d; очередь декодера %d, старейший кадр %d мс; шаг показа 1/2/3/4+ обновления: %d/%d/%d/%d",
+                        nIn, stat(dec, nDec), stat(total, nShown), nShown, backlog, oldestMs, steps[0], steps[1], steps[2], steps[3]));
+                if (backlog >= 4 || oldestMs >= 100) Log.w(TAG, "видеодекодер отстаёт: очередь=" + backlog + ", старейший=" + oldestMs + " мс");
             }
             nIn = nDec = nShown = 0;
             java.util.Arrays.fill(steps, 0);
