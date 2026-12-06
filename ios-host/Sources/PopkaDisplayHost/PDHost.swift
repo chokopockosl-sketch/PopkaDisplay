@@ -453,7 +453,7 @@ public final class PDHost: NSObject {
                 let ok = PDTouchInject(event.kind, event.phase, event.x, event.y,
                                        event.deltaX, event.deltaY,
                                        self.tabletWidth, self.tabletHeight)
-                if !ok {
+                if ok == 0 {
                     NSLog("[PopkaDisplayHost] touch %u/%u was not injected (window/API unavailable)",
                           event.kind, event.phase)
                 }
