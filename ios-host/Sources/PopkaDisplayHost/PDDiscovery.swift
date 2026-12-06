@@ -4,6 +4,7 @@ import Network
 /// Discovers the existing Android receiver (_popkatablet._udp) and owns one UDP path to it.
 final class PDDiscovery {
     private let queue = DispatchQueue(label: "popkadisplay.discovery")
+    private let fastQueue = DispatchQueue(label: "popkadisplay.discovery.touch", qos: .userInteractive)
     private var browser: NWBrowser?
     private var connection: NWConnection?
     private var fastConnection: NWConnection?
@@ -108,11 +109,11 @@ final class PDDiscovery {
                 break
             }
         }
-        fast.start(queue: queue)
+        fast.start(queue: fastQueue)
     }
 
     func sendFast(_ data: Data) {
-        queue.async { [weak self] in
+        fastQueue.async { [weak self] in
             guard let self, let connection = self.fastConnection else { return }
             connection.send(content: data, completion: .contentProcessed { [weak self] error in
                 guard let error else { return }
