@@ -124,10 +124,12 @@ public final class PDHost: NSObject {
             }
             self.discovery.onFastFailed = { error in
                 NSLog("[PopkaDisplayHost] fast touch transport unavailable: %@", error)
+                DispatchQueue.main.async { PDTouchCancelAll() }
             }
             self.discovery.onConnectionFailed = { [weak self] error in
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    PDTouchCancelAll()
                     self.connectionMenuPresented = false
                     self.lastPresentedDeviceNames = nil
                     self.presentDevicePicker(self.discoveredDevices, notice: "Не удалось подключиться: \(error)")
