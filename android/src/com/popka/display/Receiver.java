@@ -32,7 +32,7 @@ final class Receiver extends Thread implements UsbLink.Sink {
             PAIR_REVEAL = 17, PAIR_CONFIRM = 18, PAIR_DONE = 19, PAIR_ABORT = 20, BRIGHTNESS = 21, WALL = 25,
             WALL_ACK = 26, IDLE = 27, TOUCH = 28, DEVICE = 29, VIEW = 33,
             MOVIE_OPEN = 34, MOVIE_TIME = 35, MOVIE_STOP = 36, MOVIE_STATE = 37,   // видео на экран (docs/VIDEO.md)
-            BATTERY = 43;   // заряд: открытый вопрос Mac и ответ — и без сеанса (docs/TABLET.md, «Заряд»)
+            BATTERY = 43, FAST_HELLO = 44, FAST_ACK = 45, FAST_TOUCH = 46;   // отдельный быстрый канал касаний
     static final int F_KEY = 1, F_REFRESH = 2, F_RETX = 4;
     static final int SHOWN = 1, REPLACED = 2, LOST = 3, WAIT_RECOVER = 4, DECODE_ERROR = 5;
     static final long MS = 1_000_000L;
@@ -102,6 +102,11 @@ final class Receiver extends Thread implements UsbLink.Sink {
     private Keys.Aead rxA, txA;
     private long txCounter;
     private boolean secure;
+    // Separate authenticated low-latency channel for touch snapshots.
+    private Keys.Aead fastRxA, fastTxA;
+    private long fastTxCounter;
+    private SocketAddress fastMac;
+    private final byte[] fastPlain = new byte[256], fastOut = new byte[256];
 
     // сопряжение: код на экране планшета, человек вводит его на Mac
     private boolean pairOn, pairRevealed;
@@ -175,7 +180,10 @@ final class Receiver extends Thread implements UsbLink.Sink {
     // касания (поток экрана) → Mac: очередь, отправка — здесь; нажатие, отпускание, щелчки и края прокрутки — ещё
     // дважды тем же номером, через 3 и 10 мс (потерянное «отпустить» оставило бы кнопку зажатой)
     private final ConcurrentLinkedQueue<int[]> touchIn = new ConcurrentLinkedQueue<>();
-    private final ArrayList<long[]> touchRepeat = new ArrayList<>();   // (когда, номер, вид, фаза, x, y, dx, dy)
+    private final ArrayList<long[]> touchRepeat = new ArrayList<>();   // legacy gesture repeats
+    private final ConcurrentLinkedQueue<Touch.Frame> touchFrameIn = new ConcurrentLinkedQueue<>();
+    private static final class TouchRepeat { final long at; final Touch.Frame frame; TouchRepeat(long at, Touch.Frame frame) { this.at = at; this.frame = frame; } }
+    private final ArrayList<TouchRepeat> touchFrameRepeat = new ArrayList<>();
     private int touchSeq;
 
     /** Касание — из потока экрана (Touch). */
@@ -217,6 +225,13 @@ final class Receiver extends Thread implements UsbLink.Sink {
         wake();
     }
 
+    /** Raw multi-contact frame from the Android screen thread. */
+    void touchFrame(Touch.Frame frame) {
+        if (frame == null || frame.count <= 0 || frame.count > Touch.MAX_POINTS) return;
+        touchFrameIn.add(frame);
+        wake();
+    }
+
     private void sendTouch(long seq, int kind, int phase, int x, int y, int dx, int dy) {
         int o = head(out, TOUCH, session);
         p32(out, o, (int) seq);
@@ -226,7 +241,56 @@ final class Receiver extends Thread implements UsbLink.Sink {
         send(out, o + 24);
     }
 
+    /** One encrypted low-latency datagram contains the entire active finger set. */
+    private void sendFastTouch(Touch.Frame frame) {
+        if (!secure || fastTxA == null || fastMac == null || frame.count <= 0 || frame.count > Touch.MAX_POINTS) return;
+        byte[] body = new byte[16 + frame.count * 6];
+        p32(body, 0, ++touchSeq);
+        p64(body, 4, now());
+        body[12] = (byte) frame.count;
+        body[13] = 0;
+        p16(body, 14, 0);
+        for (int i = 0; i < frame.count; i++) {
+            int o = 16 + i * 6;
+            body[o] = (byte) frame.ids[i];
+            body[o + 1] = (byte) frame.phases[i];
+            p16(body, o + 2, frame.xs[i]);
+            p16(body, o + 4, frame.ys[i]);
+        }
+        sendFastPacket(FAST_TOUCH, body, fastMac);
+    }
+
+    private void sendFastPacket(int type, byte[] body, SocketAddress destination) {
+        if (!secure || fastTxA == null || destination == null || ch == null) return;
+        head(fastOut, type, hsSession);
+        long counter = ++fastTxCounter;
+        p64(fastOut, 8, counter);
+        int sealedLength = fastTxA.seal(counter, fastOut, 16, body, 0, body.length, fastOut, 16);
+        try {
+            ch.send(ByteBuffer.wrap(fastOut, 0, 16 + sealedLength), destination);
+        } catch (Exception e) {
+            Log.w(TAG, "быстрые касания: UDP " + e);
+        }
+    }
+
     private void touches(long t) {
+        Touch.Frame frame;
+        while ((frame = touchFrameIn.poll()) != null) {
+            if (!haveSession || !secure || fastMac == null) continue;
+            sendFastTouch(frame);
+            if (frame.hasEdge) {
+                touchFrameRepeat.add(new TouchRepeat(t + 3 * MS, frame));
+                touchFrameRepeat.add(new TouchRepeat(t + 10 * MS, frame));
+            }
+        }
+        for (int i = 0; i < touchFrameRepeat.size(); ) {
+            TouchRepeat r = touchFrameRepeat.get(i);
+            if (t >= r.at) {
+                if (haveSession && fastMac != null) sendFastTouch(r.frame);
+                touchFrameRepeat.remove(i);
+            } else i++;
+        }
+
         int[] k;
         while ((k = touchIn.poll()) != null) {
             if (k[0] != Touch.DRAG && !(k[0] == Touch.SCROLL && k[1] == 2))
@@ -370,6 +434,7 @@ final class Receiver extends Thread implements UsbLink.Sink {
                     SocketAddress from = ch.receive(inBuf);
                     if (from == null) break;
                     onPacket(inBuf.position(), from, now());
+                    if (!touchFrameIn.isEmpty()) touches(now());
                 }
                 for (UsbPacket p; (p = usbIn.poll()) != null; ) {
                     long w = now() - p.t;   // прочитан из провода → взят приёмником
@@ -398,6 +463,7 @@ final class Receiver extends Thread implements UsbLink.Sink {
         if (len < 8 || u32(in, 0) != MAGIC) return;
         int type = in[4] & 0xff;
         if (type == HELLO) { onHello(len, from, t); return; }
+        if (type == FAST_HELLO) { onFastHello(len, from); return; }
         if (type == BATTERY) { onBattery(from); return; }
         if (type == MODE || (type >= PAIR_START && type <= PAIR_ABORT)) { onPair(type, len, t); return; }
         if (!secure || u16(in, 6) != hsSession || len < 8 + SEAL) return;
@@ -435,6 +501,9 @@ final class Receiver extends Thread implements UsbLink.Sink {
         if (haveSession && t - lastFromMac < 3000 * MS && ses != hsSession && !Keys.equal(in, 12, hsMacS, L)) return;
         mac = from;
         if (!hsValid || hsSession != ses) {
+            fastRxA = fastTxA = null;
+            fastMac = null;
+            fastTxCounter = 0;
             hsValid = true;
             hsSession = ses;
             System.arraycopy(in, 12, hsMacS, 0, L);
@@ -454,6 +523,12 @@ final class Receiver extends Thread implements UsbLink.Sink {
                     rxA = new Keys.Aead(k, 0, 1);
                     txA = new Keys.Aead(k, 32, 2);
                     txCounter = 0;
+                    byte[] touchSalt = Keys.sha256(Keys.cat(Keys.utf8("PopkaDisplay p256 touch channel v1"), sesB));
+                    byte[] touchKeys = Keys.hkdf(k, touchSalt, "touch keys", 64);
+                    fastRxA = new Keys.Aead(touchKeys, 0, 3);
+                    fastTxA = new Keys.Aead(touchKeys, 32, 4);
+                    fastTxCounter = 0;
+                    fastMac = null;
                     secure = true;
                     newSession(ses, hsInputOnly);
                     Log.i(TAG, String.format("сеанс %04x: «%s», шифрование включено%s", ses, hsName, hsInputOnly ? ", только мышь" : ""));
@@ -465,6 +540,21 @@ final class Receiver extends Thread implements UsbLink.Sink {
         }
         if (hsOk) lastFromMac = t;
         sendMode();
+    }
+
+    /** Authenticated fast-channel handshake; sender address includes the iPhone's separate UDP source port. */
+    private void onFastHello(int len, SocketAddress from) {
+        if (!secure || fastRxA == null || u16(in, 6) != hsSession || len < 36) return;
+        long counter = u64(in, 8);
+        System.arraycopy(in, 0, fastPlain, 0, 8);
+        int n = fastRxA.open(counter, in, 16, in, 16, len - 16, fastPlain, 8);
+        if (n < 4 || u32(fastPlain, 8) != 1) return;
+        boolean changed = !from.equals(fastMac);
+        fastMac = from;
+        byte[] body = new byte[4];
+        p32(body, 0, 1);
+        sendFastPacket(FAST_ACK, body, from);
+        if (changed) Log.i(TAG, "быстрый канал касаний установлен: " + from);
     }
 
     private void sendMode() {
@@ -565,6 +655,8 @@ final class Receiver extends Thread implements UsbLink.Sink {
         pairOn = false;
         session = ses;
         haveSession = true;
+        fastMac = null;
+        touchFrameRepeat.clear();
         synced = false; needRecover = true; needKey = true; haveNewest = false;
         for (Slot s : slots) { s.used = false; s.done = false; s.cnt = s.got = 0; }
         for (Missing m : missing) m.used = false;
