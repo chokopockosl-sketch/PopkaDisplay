@@ -35,12 +35,26 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build \
             CODE_SIGNING_ALLOWED=NO
+      - name: Show build products
+        run: find ios-host/.build/Build/Products -maxdepth 4 | sort
       - name: Package dylib
         run: |
           mkdir -p artifact
-          find ios-host/.build/Build/Products/Release-iphoneos -name 'libPopkaDisplayHost.dylib' -print -quit | \
-            xargs -I{} cp "{}" artifact/
+          PRODUCTS=ios-host/.build/Build/Products/Release-iphoneos
+          LIB=$(find "$PRODUCTS" -name 'libPopkaDisplayHost.dylib' -print -quit)
+          if [ -n "$LIB" ]; then
+            cp "$LIB" artifact/libPopkaDisplayHost.dylib
+          else
+            # SwiftPM dynamic products come out as a framework: its binary is a Mach-O dylib.
+            BIN=$(find "$PRODUCTS" -path '*PopkaDisplayHost.framework/PopkaDisplayHost' -print -quit)
+            test -n "$BIN"
+            cp "$BIN" artifact/libPopkaDisplayHost.dylib
+            install_name_tool -id @rpath/libPopkaDisplayHost.dylib artifact/libPopkaDisplayHost.dylib
+          fi
           test -s artifact/libPopkaDisplayHost.dylib
+          file artifact/libPopkaDisplayHost.dylib
+          otool -L artifact/libPopkaDisplayHost.dylib
+          nm -gU artifact/libPopkaDisplayHost.dylib | grep -i PDHostStartImpl || echo "WARNING: PDHostStartImpl not exported"
           cp ios-host/README-RU.md artifact/
           cd artifact && zip -9 ../PopkaDisplay-iOS-Host.zip *
       - uses: actions/upload-artifact@v4
