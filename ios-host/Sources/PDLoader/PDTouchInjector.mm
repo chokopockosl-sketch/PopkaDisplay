@@ -14,6 +14,7 @@
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <mach/mach_time.h>
+#import <mach/clock_types.h>
 
 typedef struct __IOHIDEvent *PDIOHIDEventRef;
 typedef uint32_t PDIOHIDEventField;
@@ -127,6 +128,7 @@ static UITouch *PDBegin(CGPoint p, UIWindow *window) {
     SEL setView=NSSelectorFromString(@"setView:");
     SEL setPhase=NSSelectorFromString(@"setPhase:");
     SEL setTimestamp=NSSelectorFromString(@"setTimestamp:");
+    SEL setHID=NSSelectorFromString(@"_setHidEvent:");
     SEL setLocation=NSSelectorFromString(@"_setLocationInWindow:resetPrevious:");
     if (![t respondsToSelector:setWindow] || ![t respondsToSelector:setView] ||
         ![t respondsToSelector:setPhase] || ![t respondsToSelector:setTimestamp] || ![t respondsToSelector:setLocation]) return nil;
@@ -138,6 +140,11 @@ static UITouch *PDBegin(CGPoint p, UIWindow *window) {
     ((void(*)(id,SEL,NSTimeInterval))objc_msgSend)(t,setTimestamp,NSProcessInfo.processInfo.systemUptime);
     SEL tapSel=NSSelectorFromString(@"_setIsTapToClick:");
     if ([t respondsToSelector:tapSel]) ((void(*)(id,SEL,BOOL))objc_msgSend)(t,tapSel,NO);
+    PDIOHIDEventRef touchHID=PDMakeHID(t);
+    if (touchHID && [t respondsToSelector:setHID]) {
+        ((void(*)(id,SEL,PDIOHIDEventRef))objc_msgSend)(t,setHID,touchHID);
+        CFRelease(touchHID);
+    }
     return t;
 }
 static CGPoint PDPoint(int16_t x,int16_t y,UIWindow *w) {
