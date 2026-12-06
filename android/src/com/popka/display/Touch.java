@@ -38,6 +38,9 @@ final class Touch {
     private static final long HOLD_MS = 90, TAP2_MS = 400;
     private final Out out;
     private final FrameOut frameOut;
+    private final int[] rawIds = new int[MAX_POINTS], rawXs = new int[MAX_POINTS], rawYs = new int[MAX_POINTS];
+    private int rawCount;
+    private long lastRawFrameAt;
     private final float slop;           // сколько пикселей палец может дрогнуть, не став «ведёт»
     private float scale = 1;            // пикселей экрана в пикселе кадра
     private enum State { IDLE, PENDING, DRAG, TWO, SCROLL, DONE }
@@ -154,13 +157,34 @@ final class Touch {
 
         int cursorIndex = (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP) ? actionIndex : n - 1;
         x0 = xs[cursorIndex]; y0 = ys[cursorIndex];
+
+        // Remember all still-down contacts for a low-rate state heartbeat. A lost
+        // DOWN/MOVE packet can then be recovered even when the user holds still.
+        rawCount = 0;
+        for (int i = 0; i < n; i++) {
+            if (phases[i] == ENDED || phases[i] == CANCELLED) continue;
+            int o = rawCount++;
+            rawIds[o] = ids[i]; rawXs[o] = xs[i]; rawYs[o] = ys[i];
+        }
+        lastRawFrameAt = SystemClock.uptimeMillis();
         frameOut.touch(new Frame(n, ids, phases, xs, ys, edge));
         return true;
     }
 
     /** Legacy gesture mode only. Raw multi-touch frames are sent directly from onTouch. */
     void tick() {
-        if (frameOut != null) return;
+        if (frameOut != null) {
+            long now = SystemClock.uptimeMillis();
+            if (rawCount > 0 && now - lastRawFrameAt >= 100) {
+                int[] ids = new int[rawCount], phases = new int[rawCount], xs = new int[rawCount], ys = new int[rawCount];
+                for (int i = 0; i < rawCount; i++) {
+                    ids[i] = rawIds[i]; phases[i] = STATIONARY; xs[i] = rawXs[i]; ys[i] = rawYs[i];
+                }
+                lastRawFrameAt = now;
+                frameOut.touch(new Frame(rawCount, ids, phases, xs, ys, false));
+            }
+            return;
+        }
         if (state == State.PENDING && SystemClock.uptimeMillis() - downAt >= HOLD_MS) {
             send(DOWN, 0, x0, y0, 0, 0);
             state = State.DRAG;
