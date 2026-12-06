@@ -82,7 +82,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Send
     c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
     c.colorSpaceName = CGColorSpace.sRGB
     c.minimumFrameInterval = CMTime(value: 1, timescale: 240)   // не ограничивать: темп задаёт дисплей
-    c.queueDepth = 4
+    c.queueDepth = 2   // keep capture latency bounded when the encoder or system is under load
     c.showsCursor = showsCursor
     let s = SCStream(filter: SCContentFilter(display: d, excludingWindows: []), configuration: c, delegate: self)
     try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)

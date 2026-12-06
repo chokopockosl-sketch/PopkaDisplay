@@ -29,6 +29,17 @@ final class Encoder: @unchecked Sendable {
   private var acks: [Int] = []          // подтверждённые Pi, ещё не переданные кодеру
   private var anyAcked = false
   private var last: (pb: CVPixelBuffer, id: UInt32)?
+  // VideoToolbox callbacks are asynchronous. Keep at most one frame in flight and one newest waiting frame;
+  // replacing an older waiting frame prevents encoder backlog from turning into seconds of stale video.
+  private struct PendingFrame {
+    let pb: CVPixelBuffer
+    let captureId: UInt32
+    let displayNs: UInt64
+    let arriveNs: UInt64
+    let repeated: Bool
+  }
+  private var encoding = false
+  private var newestPending: PendingFrame?
   private(set) var refreshes = 0, keys = 0
 
   /// referenceFrames — сколько опорных кадров держать (ReferenceBufferCount; nil — как решит кодер: до 15 и дальний LTR).
@@ -45,6 +56,7 @@ final class Encoder: @unchecked Sendable {
     session = sess
     let props: [(CFString, CFTypeRef)] = [
       (kVTCompressionPropertyKey_RealTime, kCFBooleanTrue),
+      (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue),
       (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
       (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel),
       (kVTCompressionPropertyKey_ExpectedFrameRate, fps as CFNumber),
@@ -91,6 +103,24 @@ final class Encoder: @unchecked Sendable {
   }
 
   func encode(_ pb: CVPixelBuffer, captureId: UInt32, displayNs: UInt64, arriveNs: UInt64, repeated: Bool = false) {
+    let frame = PendingFrame(pb: pb, captureId: captureId, displayNs: displayNs, arriveNs: arriveNs, repeated: repeated)
+    lock.lock()
+    if encoding {
+      let replaced = newestPending
+      newestPending = frame
+      lock.unlock()
+      if let replaced { onDropped?(replaced.captureId) }
+      return
+    }
+    encoding = true
+    lock.unlock()
+    encodeNow(frame)
+  }
+
+  /// Encode one frame. Completion releases the slot and immediately takes only the newest waiting frame.
+  private func encodeNow(_ frame: PendingFrame) {
+    let pb = frame.pb, captureId = frame.captureId
+    let displayNs = frame.displayNs, arriveNs = frame.arriveNs, repeated = frame.repeated
     lock.lock()
     let key = forceKey, refresh = forceRefresh && !forceKey
     forceKey = false
@@ -117,6 +147,7 @@ final class Encoder: @unchecked Sendable {
         self.acks.insert(contentsOf: newAcks, at: 0)   // кодер их не видел — передать со следующим
         self.lock.unlock()
         self.onDropped?(captureId)
+        self.finishEncoding()
         return
       }
       let (data, isKey) = Encoder.annexB(sb!)
@@ -125,7 +156,17 @@ final class Encoder: @unchecked Sendable {
       let token = (att?[kVTSampleAttachmentKey_RequireLTRAcknowledgementToken] as? NSNumber)?.intValue
       self.onOutput?(Out(captureId: captureId, displayNs: displayNs, arriveNs: arriveNs, submitNs: submit, doneNs: done,
                          data: data, key: isKey, refresh: isKey || refresh, repeated: repeated, ltrToken: token))
+      self.finishEncoding()
     }
+  }
+
+  private func finishEncoding() {
+    lock.lock()
+    let next = newestPending
+    newestPending = nil
+    if next == nil { encoding = false }
+    lock.unlock()
+    if let next { encodeNow(next) }
   }
 
   /// Сжатый кадр VideoToolbox (NAL с длиной впереди) → Annex B; перед опорным — VPS/SPS/PPS.
