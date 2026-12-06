@@ -1,4 +1,4 @@
-name: iOS Host (LiveContainer)
+name: iOS Host (LiveContainer) + macOS engine
 
 on:
   push:
@@ -6,10 +6,16 @@ on:
       - feature/ios-livecontainer-host
     paths:
       - "ios-host/**"
+      - "mac/**"
+      - "tools/app"
+      - "tools/make_icon.swift"
       - ".github/workflows/ios-host.yml"
   pull_request:
     paths:
       - "ios-host/**"
+      - "mac/**"
+      - "tools/app"
+      - "tools/make_icon.swift"
       - ".github/workflows/ios-host.yml"
   workflow_dispatch:
 
@@ -20,6 +26,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Show Xcode version
         run: xcodebuild -version
+      - name: Build macOS app and engine
+        run: |
+          chmod +x tools/app
+          PHONE=0 tools/app -b
+          test -x build/PopkaDisplay.app/Contents/MacOS/PopkaDisplay
       - name: Resolve package
         working-directory: ios-host
         run: xcodebuild -resolvePackageDependencies -scheme PopkaDisplayHost
@@ -32,7 +43,7 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_ALLOWED=NO
       - name: Package dylib
         run: |
           mkdir -p artifact
