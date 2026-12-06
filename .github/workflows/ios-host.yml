@@ -36,8 +36,9 @@ jobs:
       - name: Package dylib
         run: |
           mkdir -p artifact
-          find ios-host/.build/Build/Products/Release-iphoneos -name 'libPopkaDisplayHost.dylib' -print -quit | \
-            xargs -I{} cp "{}" artifact/
+          HOST_BINARY="$(find ios-host/.build/Build/Products/Release-iphoneos -type f -path '*/PopkaDisplayHost.framework/PopkaDisplayHost' -print -quit)"
+          test -n "$HOST_BINARY"
+          cp "$HOST_BINARY" artifact/libPopkaDisplayHost.dylib
           test -s artifact/libPopkaDisplayHost.dylib
           cp ios-host/README-RU.md artifact/
           cd artifact && zip -9 ../PopkaDisplay-iOS-Host.zip *

@@ -1,6 +1,8 @@
 #ifndef PDLoader_h
 #define PDLoader_h
 
+#import "PDTouchInjector.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
