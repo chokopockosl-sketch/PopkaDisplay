@@ -39,9 +39,17 @@ final class PDDiscovery {
     func send(_ data: Data) {
         queue.async { [weak self] in
             guard let self, let connection = self.connection else { return }
-            connection.send(content: data, completion: .contentProcessed { error in
-                if let error {
-                    NSLog("[PopkaDisplayHost] UDP send: %@", String(describing: error))
+            connection.send(content: data, completion: .contentProcessed { [weak self, weak connection] error in
+                guard let self else { return }
+                guard let error else { return }
+                let description = String(describing: error)
+                NSLog("[PopkaDisplayHost] UDP send: %@", description)
+                self.queue.async {
+                    guard let connection, self.connection === connection else { return }
+                    connection.cancel()
+                    self.connection = nil
+                    self.lastEndpoint = nil
+                    self.onConnectionFailed?(description)
                 }
             })
         }
