@@ -10,6 +10,7 @@ final class PDDiscovery {
 
     var onDatagram: ((Data) -> Void)?
     var onReady: (() -> Void)?
+    var onDevicesChanged: (([(name: String, endpoint: NWEndpoint)]) -> Void)?
 
     func start() {
         guard browser == nil else { return }
@@ -18,12 +19,12 @@ final class PDDiscovery {
             using: .udp
         )
         browser.browseResultsChangedHandler = { [weak self] results, _ in
-            guard let self,
-                  let service = results.first(where: {
-                      if case .service = $0.endpoint { return true }
-                      return false
-                  }) else { return }
-            self.connect(to: service.endpoint)
+            guard let self else { return }
+            let devices = results.compactMap { result -> (name: String, endpoint: NWEndpoint)? in
+                guard case let .service(name, _, _, _) = result.endpoint else { return nil }
+                return (name: name, endpoint: result.endpoint)
+            }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            self.onDevicesChanged?(devices)
         }
         browser.stateUpdateHandler = { state in
             if case .failed(let error) = state {
@@ -45,7 +46,7 @@ final class PDDiscovery {
         }
     }
 
-    private func connect(to endpoint: NWEndpoint) {
+    func connect(to endpoint: NWEndpoint) {
         guard lastEndpoint != endpoint else { return }
         lastEndpoint = endpoint
         connection?.cancel()

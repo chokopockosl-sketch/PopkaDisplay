@@ -72,6 +72,7 @@ public final class PDHost: NSObject {
     private var nextFrame: UInt32 = 0
     private var frameCache: [UInt32: PDVideoFrame] = [:]
     private var frameOrder: [UInt32] = []
+    private var lastPresentedDeviceNames = ""
 
     private override init() { super.init() }
 
@@ -94,6 +95,9 @@ public final class PDHost: NSObject {
             self.started = true
             self.discovery.onDatagram = { [weak self] data in self?.queue.async { self?.receive(data) } }
             self.discovery.onReady = { [weak self] in self?.queue.async { self?.sendHello() } }
+            self.discovery.onDevicesChanged = { [weak self] devices in
+                DispatchQueue.main.async { self?.presentDevicePicker(devices) }
+            }
             self.discovery.start()
             self.startTimers()
             self.startReplayCapture()
@@ -313,6 +317,32 @@ public final class PDHost: NSObject {
             let macOK = PDCrypto.hmac(key: state.confirmKey, text: "mac ok")
             discovery.send(PDWire.packet(.pairConfirm, session: session, body: macOK))
         }
+    }
+
+    private func presentDevicePicker(_ devices: [(name: String, endpoint: NWEndpoint)]) {
+        guard !devices.isEmpty else { return }
+        let names = devices.map(\.name).joined(separator: "|")
+        guard names != lastPresentedDeviceNames else { return }
+        lastPresentedDeviceNames = names
+        guard let controller = Self.topViewController(),
+              !(controller is UIAlertController) else { return }
+
+        let alert = UIAlertController(
+            title: "PopkaDisplay — устройства",
+            message: "Найдено планшетов: \(devices.count). Выберите устройство для подключения.",
+            preferredStyle: .actionSheet
+        )
+        for device in devices {
+            alert.addAction(UIAlertAction(title: device.name, style: .default) { [weak self] _ in
+                self?.queue.async { self?.discovery.connect(to: device.endpoint) }
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Позже", style: .cancel))
+        if let popover = alert.popoverPresentationController {
+            popover.sourceView = controller.view
+            popover.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1, height: 1)
+        }
+        controller.present(alert, animated: true)
     }
 
     private func presentPairCodePrompt() {
