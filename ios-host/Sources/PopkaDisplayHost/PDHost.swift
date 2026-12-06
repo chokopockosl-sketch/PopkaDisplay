@@ -74,7 +74,10 @@ public final class PDHost: NSObject {
     private var nextFrame: UInt32 = 0
     private var frameCache: [UInt32: PDVideoFrame] = [:]
     private var frameOrder: [UInt32] = []
-    private var lastPresentedDeviceNames = ""
+    private var discoveredDevices: [(name: String, endpoint: NWEndpoint)] = []
+    private var connectionMenuPresented = false
+    private var lastPresentedDeviceNames: String?
+    private static let savedReceiverIPKey = "PopkaDisplay.savedReceiverIPv4"
 
     private override init() { super.init() }
 
@@ -97,10 +100,26 @@ public final class PDHost: NSObject {
             self.started = true
             self.discovery.onDatagram = { [weak self] data in self?.queue.async { self?.receive(data) } }
             self.discovery.onReady = { [weak self] in self?.queue.async { self?.sendHello() } }
+            self.discovery.onConnectionFailed = { [weak self] error in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.connectionMenuPresented = false
+                    self.lastPresentedDeviceNames = nil
+                    self.presentDevicePicker(self.discoveredDevices, notice: "Не удалось подключиться: \\(error)")
+                }
+            }
             self.discovery.onDevicesChanged = { [weak self] devices in
-                DispatchQueue.main.async { self?.presentDevicePicker(devices) }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.discoveredDevices = devices
+                    if !devices.isEmpty { self.presentDevicePicker(devices) }
+                }
             }
             self.discovery.start()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self, self.discoveredDevices.isEmpty, !self.connectionMenuPresented else { return }
+                self.presentDevicePicker([])
+            }
             self.startTimers()
             self.startReplayCapture()
             self.sendHello()
@@ -323,30 +342,126 @@ public final class PDHost: NSObject {
         }
     }
 
-    private func presentDevicePicker(_ devices: [(name: String, endpoint: NWEndpoint)]) {
-        guard !devices.isEmpty else { return }
-        let names = devices.map(\.name).joined(separator: "|")
-        guard names != lastPresentedDeviceNames else { return }
-        lastPresentedDeviceNames = names
+    private func presentDevicePicker(_ devices: [(name: String, endpoint: NWEndpoint)], notice: String? = nil) {
+        guard !connectionMenuPresented else { return }
+        let names = devices.map(\\.name).joined(separator: "|")
+        let identity = devices.isEmpty ? "__no_devices__" : names
+        guard identity != lastPresentedDeviceNames else { return }
+        lastPresentedDeviceNames = identity
         guard let controller = Self.topViewController(),
-              !(controller is UIAlertController) else { return }
+              !(controller is UIAlertController) else {
+            lastPresentedDeviceNames = nil
+            NSLog("[PopkaDisplayHost] cannot show receiver picker; no active guest view controller")
+            return
+        }
 
+        connectionMenuPresented = true
+        let savedIP = UserDefaults.standard.string(forKey: Self.savedReceiverIPKey)
+        let message: String
+        if let notice {
+            message = "\\(notice)\\n\\nВыберите найденный планшет или введите его текущий IPv4-адрес вручную."
+        } else if devices.isEmpty {
+            message = "Автопоиск не нашёл планшет. Можно ввести его текущий IP-адрес вручную, например 172.20.10.2."
+        } else {
+            message = "Найдено планшетов: \\(devices.count). Выберите устройство или подключитесь по IP."
+        }
         let alert = UIAlertController(
-            title: "PopkaDisplay — устройства",
-            message: "Найдено планшетов: \(devices.count). Выберите устройство для подключения.",
+            title: "PopkaDisplay — выбор планшета",
+            message: message,
             preferredStyle: .actionSheet
         )
         for device in devices {
             alert.addAction(UIAlertAction(title: device.name, style: .default) { [weak self] _ in
-                self?.queue.async { self?.discovery.connect(to: device.endpoint) }
+                guard let self else { return }
+                self.connectionMenuPresented = false
+                self.queue.async { self.discovery.connect(to: device.endpoint) }
             })
         }
-        alert.addAction(UIAlertAction(title: "Позже", style: .cancel))
+        if let savedIP, Self.isValidIPv4(savedIP) {
+            alert.addAction(UIAlertAction(title: "Подключиться к сохранённому IP: \\(savedIP)", style: .default) { [weak self] _ in
+                self?.connectionMenuPresented = false
+                self?.connectToReceiver(savedIP)
+            })
+        }
+        alert.addAction(UIAlertAction(title: "Ввести IP-адрес вручную…", style: .default) { [weak self] _ in
+            self?.connectionMenuPresented = false
+            self?.promptManualReceiverIP()
+        })
+        alert.addAction(UIAlertAction(title: "Повторить поиск", style: .default) { [weak self] _ in
+            guard let self else { return }
+            self.connectionMenuPresented = false
+            self.lastPresentedDeviceNames = nil
+            self.discoveredDevices = []
+            self.queue.async { self.discovery.refresh() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self, self.discoveredDevices.isEmpty, !self.connectionMenuPresented else { return }
+                self.presentDevicePicker(self.discoveredDevices)
+            }
+        })
+        alert.addAction(UIAlertAction(title: "Позже", style: .cancel) { [weak self] _ in
+            self?.connectionMenuPresented = false
+        })
         if let popover = alert.popoverPresentationController {
             popover.sourceView = controller.view
             popover.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1, height: 1)
         }
         controller.present(alert, animated: true)
+    }
+
+    private func promptManualReceiverIP(prefill: String? = nil) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, let controller = Self.topViewController(),
+                  !(controller is UIAlertController) else {
+                NSLog("[PopkaDisplayHost] cannot show manual IP prompt; no active guest view controller")
+                return
+            }
+            let alert = UIAlertController(
+                title: "Подключение к планшету",
+                message: "Введите текущий IPv4-адрес Android-планшета. Например: 172.20.10.2",
+                preferredStyle: .alert
+            )
+            alert.addTextField { field in
+                field.keyboardType = .numbersAndPunctuation
+                field.autocorrectionType = .no
+                field.autocapitalizationType = .none
+                field.placeholder = "172.20.10.2"
+                field.text = prefill ?? UserDefaults.standard.string(forKey: Self.savedReceiverIPKey)
+            }
+            alert.addAction(UIAlertAction(title: "Подключить", style: .default) { [weak self, weak alert] _ in
+                let value = alert?.textFields?.first?.text ?? ""
+                let ip = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard Self.isValidIPv4(ip) else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        self?.promptManualReceiverIP(prefill: value)
+                    }
+                    return
+                }
+                self?.connectToReceiver(ip)
+            })
+            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+            controller.present(alert, animated: true)
+        }
+    }
+
+    private func connectToReceiver(_ address: String) {
+        let ip = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidIPv4(ip) else {
+            promptManualReceiverIP(prefill: address)
+            return
+        }
+        UserDefaults.standard.set(ip, forKey: Self.savedReceiverIPKey)
+        NSLog("[PopkaDisplayHost] connecting to Android receiver at %@:%u", ip, PDWire.port)
+        queue.async { self.discovery.connect(toIPv4Address: ip) }
+    }
+
+    private static func isValidIPv4(_ address: String) -> Bool {
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { part in
+            guard !part.isEmpty, part.allSatisfy({ $0.isNumber }),
+                  let value = Int(part) else { return false }
+            return (0...255).contains(value)
+        }
     }
 
     private func presentPairCodePrompt() {
