@@ -348,7 +348,7 @@ public final class PDHost: NSObject {
                     self.fastTx = PDAEAD(key: touchKeys.pdSlice(0..<32), direction: 3)
                     self.fastRx = PDAEAD(key: touchKeys.pdSlice(32..<64), direction: 4)
                     self.fastTxCounter = 0
-                    self.fastSession = session
+                    self.fastSession = self.session
                     self.fastSourceWidth = width
                     self.fastSourceHeight = height
                     self.fastReady = false
