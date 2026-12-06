@@ -65,6 +65,7 @@ public final class PDHost: NSObject {
     private var fastRx: PDAEAD?
     private var fastTxCounter: UInt64 = 0
     private var fastSession: UInt16 = 0
+    private var fastLastSequence: UInt32?
     private var fastTransportReady = false
     private var fastReady = false
     private var fastSourceWidth: UInt16 = 0
@@ -256,6 +257,12 @@ public final class PDHost: NSObject {
             }
         case .fastTouch:
             guard fastReady, body.count >= 16 else { return }
+            let sequence = body.pdU32(0)
+            if let previous = fastLastSequence {
+                let advance = sequence &- previous
+                guard advance > 0, advance < 0x8000_0000 else { return }
+            }
+            fastLastSequence = sequence
             let count = Int(body.pdU8(12))
             guard count > 0, count <= 10, body.count >= 16 + count * 6 else { return }
             let points = body.pdSlice(16..<(16 + count * 6))
@@ -298,6 +305,7 @@ public final class PDHost: NSObject {
         touchQueue.async {
             self.fastTx = nil; self.fastRx = nil
             self.fastTxCounter = 0; self.fastSession = 0
+            self.fastLastSequence = nil
             self.fastReady = false
         }
     }
@@ -349,6 +357,7 @@ public final class PDHost: NSObject {
                     self.fastRx = PDAEAD(key: touchKeys.pdSlice(32..<64), direction: 4)
                     self.fastTxCounter = 0
                     self.fastSession = self.session
+                    self.fastLastSequence = nil
                     self.fastSourceWidth = width
                     self.fastSourceHeight = height
                     self.fastReady = false
