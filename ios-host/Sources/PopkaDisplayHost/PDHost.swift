@@ -317,7 +317,14 @@ public final class PDHost: NSObject {
             let tabletE = packet.pdSlice(100..<165)
             guard tabletKey.count == 65, tabletE.count == 65 else { return }
             tabletStatic = tabletKey
-            if secure, tabletEphemeral == tabletE { return }
+            if secure, tabletEphemeral == tabletE {
+                // Screen rotation can update MODE dimensions without changing session keys.
+                touchQueue.async {
+                    self.fastSourceWidth = width
+                    self.fastSourceHeight = height
+                }
+                return
+            }
             if status == 0, PDPairedStore.shared.contains(tabletKey), !forcePairing {
                 guard let keys = PDCrypto.sessionKeys(hostStatic: PDCrypto.identity, hostEphemeral: ephemeral,
                                                       tabletStatic: tabletKey, tabletEphemeral: tabletE, session: session) else {
