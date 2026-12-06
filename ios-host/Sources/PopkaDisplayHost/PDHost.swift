@@ -69,6 +69,8 @@ public final class PDHost: NSObject {
     private var encoder: PDVideoEncoder?
     private var encoderWidth = 0
     private var encoderHeight = 0
+    private var tabletWidth: UInt16 = 0
+    private var tabletHeight: UInt16 = 0
     private var nextFrame: UInt32 = 0
     private var frameCache: [UInt32: PDVideoFrame] = [:]
     private var frameOrder: [UInt32] = []
@@ -203,6 +205,8 @@ public final class PDHost: NSObject {
         if type == .mode {
             guard packet.count >= 165 else { return }
             let width = packet.pdU16(8), height = packet.pdU16(10)
+            tabletWidth = width
+            tabletHeight = height
             let nameBytes = packet.pdSlice(20..<34).prefix { $0 != 0 }
             tabletName = String(decoding: nameBytes, as: UTF8.self)
             let status = packet.pdU8(34)
@@ -446,6 +450,13 @@ public final class PDHost: NSObject {
             )
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .popkaDisplayTouch, object: event)
+                let ok = PDTouchInject(event.kind, event.phase, event.x, event.y,
+                                       event.deltaX, event.deltaY,
+                                       self.tabletWidth, self.tabletHeight)
+                if !ok {
+                    NSLog("[PopkaDisplayHost] touch %u/%u was not injected (window/API unavailable)",
+                          event.kind, event.phase)
+                }
             }
         case .report:
             // Report is accepted for diagnostics. LTR acknowledgement is not part of this first iOS port.
