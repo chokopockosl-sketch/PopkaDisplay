@@ -99,7 +99,7 @@ static PDIOHIDEventRef PDMakeHID(NSArray<UITouch *> *touches) {
         UITouchPhase phase=touch.phase;
         uint32_t mask=(phase==UITouchPhaseMoved || phase==UITouchPhaseStationary)?kPDPosition:(kPDRange|kPDTouch);
         BOOL touching=(phase!=UITouchPhaseEnded && phase!=UITouchPhaseCancelled);
-        PDIOHIDEventRef finger=fingerFn(kCFAllocatorDefault,ts,identity,identity,mask,p.x,p.y,0,0,0,5,5,1,1,1,touching,touching,0);
+        PDIOHIDEventRef finger=fingerFn(kCFAllocatorDefault,ts,identity,2,mask,p.x,p.y,0,0,0,5,5,1,1,1,touching,touching,0);
         if (finger) { setFn(finger,kPDIntegratedField,1); appendFn(hand,finger); CFRelease(finger); }
     }
     return hand;
