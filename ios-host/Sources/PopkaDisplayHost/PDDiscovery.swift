@@ -11,6 +11,7 @@ final class PDDiscovery {
     var onDatagram: ((Data) -> Void)?
     var onReady: (() -> Void)?
     var onDevicesChanged: (([(name: String, endpoint: NWEndpoint)]) -> Void)?
+    var onConnectionFailed: ((String) -> Void)?
 
     func start() {
         guard browser == nil else { return }
@@ -60,9 +61,11 @@ final class PDDiscovery {
                 self.onReady?()
                 self.receive(on: connection)
             case .failed(let error):
-                NSLog("[PopkaDisplayHost] receiver connection failed: %@", String(describing: error))
+                let description = String(describing: error)
+                NSLog("[PopkaDisplayHost] receiver connection failed: %@", description)
                 self.connection = nil
                 self.lastEndpoint = nil
+                self.onConnectionFailed?(description)
             default:
                 break
             }
@@ -79,6 +82,21 @@ final class PDDiscovery {
                 return
             }
             self.receive(on: connection)
+        }
+    }
+
+    /// Connect directly to a receiver when Bonjour cannot discover it.
+    func connect(toIPv4Address address: String) {
+        guard let port = NWEndpoint.Port(rawValue: 47200) else { return }
+        connect(to: .hostPort(host: NWEndpoint.Host(address), port: port))
+    }
+
+    /// Restart Bonjour browsing after the user asks to search again.
+    func refresh() {
+        queue.async {
+            self.browser?.cancel()
+            self.browser = nil
+            self.start()
         }
     }
 
