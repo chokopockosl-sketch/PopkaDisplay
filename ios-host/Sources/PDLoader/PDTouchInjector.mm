@@ -101,7 +101,7 @@ static BOOL PDFlush(NSInteger changed) {
     NSMutableArray *alive=[NSMutableArray array];
     for (int i=0;i<kPDSlots;i++) {
         UITouch *t=gTouches[i];
-        if (t && (t.phase!=UITouchPhaseEnded && t.phase!=UITouchPhaseCancelled || i==changed)) [alive addObject:t];
+        if (t && ((t.phase!=UITouchPhaseEnded && t.phase!=UITouchPhaseCancelled) || i==changed)) [alive addObject:t];
     }
     if (!alive.count) return NO;
     UIApplication *app=UIApplication.sharedApplication;
