@@ -118,10 +118,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         try { userPercent = Integer.parseInt(new String(java.nio.file.Files.readAllBytes(new File(getFilesDir(), "brightness").toPath())).trim()); }
         catch (Exception ignored) { }
         if (userPercent >= 0) setBrightness(level(userPercent));
-        touch = new Touch((kind, phase, x, y, dx, dy) -> {
-            touchHidesCursor = true; touchX = x; touchY = y;   // палец — сам себе курсор: курсор Mac прячется
-            cursor.set(x, y, false, 0);
-            if (receiver != null) receiver.touch(kind, phase, x, y, dx, dy);
+        touch = new Touch(frame -> {
+            if (frame.count > 0) {
+                int last = frame.count - 1;
+                touchHidesCursor = true; touchX = frame.xs[last]; touchY = frame.ys[last];
+                cursor.set(touchX, touchY, false, 0);
+            }
+            if (receiver != null) receiver.touchFrame(frame);
         }, android.view.ViewConfiguration.get(this).getScaledTouchSlop());
         root.setOnTouchListener((v, e) -> {
             if (!videoOn) { if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) wakeUp(); return true; }   // заставка: касание — ярче и отсчёт заново
