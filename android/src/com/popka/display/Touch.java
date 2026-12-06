@@ -16,9 +16,28 @@ import android.view.MotionEvent;
  */
 final class Touch {
     interface Out { void touch(int kind, int phase, int x, int y, int dx, int dy); }
+    interface FrameOut { void touch(Frame frame); }
+
+    static final int MAX_POINTS = 10;
+    static final int BEGAN = 0, MOVED = 1, STATIONARY = 2, ENDED = 3, CANCELLED = 4;
+
+    /** One complete Android MotionEvent snapshot. Coordinates are video-frame pixels. */
+    static final class Frame {
+        final int count;
+        final int[] ids, phases, xs, ys;
+        final boolean hasEdge;
+
+        Frame(int count, int[] ids, int[] phases, int[] xs, int[] ys, boolean hasEdge) {
+            this.count = count;
+            this.ids = ids; this.phases = phases; this.xs = xs; this.ys = ys;
+            this.hasEdge = hasEdge;
+        }
+    }
+
     static final int DOWN = 2, DRAG = 3, UP = 4, CLICK = 5, RIGHT = 6, SCROLL = 7;
     private static final long HOLD_MS = 90, TAP2_MS = 400;
     private final Out out;
+    private final FrameOut frameOut;
     private final float slop;           // сколько пикселей палец может дрогнуть, не став «ведёт»
     private float scale = 1;            // пикселей экрана в пикселе кадра
     private enum State { IDLE, PENDING, DRAG, TWO, SCROLL, DONE }
@@ -28,12 +47,14 @@ final class Touch {
     private float lastTapX = -1, lastTapY = -1;
     private long lastTapAt;
 
-    Touch(Out out, float slopPx) { this.out = out; this.slop = slopPx; }
+    Touch(Out out, float slopPx) { this.out = out; this.frameOut = null; this.slop = slopPx; }
+    Touch(FrameOut out, float slopPx) { this.out = null; this.frameOut = out; this.slop = slopPx; }
 
     void setScale(float s) { scale = s > 0 ? s : 1; }
 
     /** Из потока экрана. true — касание наше. */
     boolean onTouch(MotionEvent e) {
+        if (frameOut != null) return onMultiTouch(e);
         int n = e.getPointerCount();
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
@@ -102,8 +123,44 @@ final class Touch {
         return false;
     }
 
-    /** Палец лежит, не сдвигаясь, — хват начинается и без движения (через 90 мс): зовётся раз в обновление экрана. */
+    /**
+     * Raw multi-pointer mode: forward every active pointer in one compact snapshot.
+     * Android pointer IDs remain stable across pointer-index reordering.
+     */
+    private boolean onMultiTouch(MotionEvent e) {
+        final int action = e.getActionMasked();
+        final int n = Math.min(e.getPointerCount(), MAX_POINTS);
+        if (n <= 0) return false;
+        final int actionIndex = Math.min(e.getActionIndex(), n - 1);
+        boolean supported = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
+                || action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_POINTER_UP
+                || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+        if (!supported) return false;
+
+        int[] ids = new int[n], phases = new int[n], xs = new int[n], ys = new int[n];
+        boolean edge = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
+                || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP
+                || action == MotionEvent.ACTION_CANCEL;
+        for (int i = 0; i < n; i++) {
+            ids[i] = e.getPointerId(i) & 0xff;
+            int phase = action == MotionEvent.ACTION_MOVE ? MOVED : STATIONARY;
+            if (action == MotionEvent.ACTION_CANCEL) phase = CANCELLED;
+            else if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) && i == actionIndex) phase = BEGAN;
+            else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && i == actionIndex) phase = ENDED;
+            phases[i] = phase;
+            xs[i] = Math.max(0, Math.min(65535, Math.round(e.getX(i) / scale)));
+            ys[i] = Math.max(0, Math.min(65535, Math.round(e.getY(i) / scale)));
+        }
+
+        int cursorIndex = (action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_UP) ? actionIndex : n - 1;
+        x0 = xs[cursorIndex]; y0 = ys[cursorIndex];
+        frameOut.touch(new Frame(n, ids, phases, xs, ys, edge));
+        return true;
+    }
+
+    /** Legacy gesture mode only. Raw multi-touch frames are sent directly from onTouch. */
     void tick() {
+        if (frameOut != null) return;
         if (state == State.PENDING && SystemClock.uptimeMillis() - downAt >= HOLD_MS) {
             send(DOWN, 0, x0, y0, 0, 0);
             state = State.DRAG;
