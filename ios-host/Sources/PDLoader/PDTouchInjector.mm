@@ -170,7 +170,7 @@ static CGPoint PDPoint(int32_t x,int32_t y,UIWindow *w) {
 static BOOL PDStart(NSInteger *slotOut, CGPoint p, UIWindow *w) {
     NSInteger slot=PDFreeSlot(); if(slot<0) return NO;
     UITouch *t=PDBegin(p,w); if(!t) return NO;
-    gTouches[slot]=t; gPointerIDs[slot]=256+slot;
+    gTouches[slot]=t; gPointerIDs[slot]=(int)(256+slot);
     if(!PDFlush(slot)){gTouches[slot]=nil;gPointerIDs[slot]=-1;return NO;}
     *slotOut=slot; return YES;
 }
