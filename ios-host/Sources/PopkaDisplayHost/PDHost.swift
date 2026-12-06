@@ -105,7 +105,7 @@ public final class PDHost: NSObject {
                     guard let self else { return }
                     self.connectionMenuPresented = false
                     self.lastPresentedDeviceNames = nil
-                    self.presentDevicePicker(self.discoveredDevices, notice: "Не удалось подключиться: \\(error)")
+                    self.presentDevicePicker(self.discoveredDevices, notice: "Не удалось подключиться: \(error)")
                 }
             }
             self.discovery.onDevicesChanged = { [weak self] devices in
@@ -344,7 +344,7 @@ public final class PDHost: NSObject {
 
     private func presentDevicePicker(_ devices: [(name: String, endpoint: NWEndpoint)], notice: String? = nil) {
         guard !connectionMenuPresented else { return }
-        let names = devices.map(\\.name).joined(separator: "|")
+        let names = devices.map(\.name).joined(separator: "|")
         let identity = devices.isEmpty ? "__no_devices__" : names
         guard identity != lastPresentedDeviceNames else { return }
         lastPresentedDeviceNames = identity
@@ -359,11 +359,11 @@ public final class PDHost: NSObject {
         let savedIP = UserDefaults.standard.string(forKey: Self.savedReceiverIPKey)
         let message: String
         if let notice {
-            message = "\\(notice)\\n\\nВыберите найденный планшет или введите его текущий IPv4-адрес вручную."
+            message = "\(notice)\n\nВыберите найденный планшет или введите его текущий IPv4-адрес вручную."
         } else if devices.isEmpty {
             message = "Автопоиск не нашёл планшет. Можно ввести его текущий IP-адрес вручную, например 172.20.10.2."
         } else {
-            message = "Найдено планшетов: \\(devices.count). Выберите устройство или подключитесь по IP."
+            message = "Найдено планшетов: \(devices.count). Выберите устройство или подключитесь по IP."
         }
         let alert = UIAlertController(
             title: "PopkaDisplay — выбор планшета",
@@ -378,7 +378,7 @@ public final class PDHost: NSObject {
             })
         }
         if let savedIP, Self.isValidIPv4(savedIP) {
-            alert.addAction(UIAlertAction(title: "Подключиться к сохранённому IP: \\(savedIP)", style: .default) { [weak self] _ in
+            alert.addAction(UIAlertAction(title: "Подключиться к сохранённому IP: \(savedIP)", style: .default) { [weak self] _ in
                 self?.connectionMenuPresented = false
                 self?.connectToReceiver(savedIP)
             })
