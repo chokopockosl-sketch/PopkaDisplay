@@ -4,6 +4,7 @@ enum PDMessage: UInt8 {
     case video = 1, hello, mode, ping, pong, recover, report, bye, nack
     case pairStart = 14, pairCommit, pairKey, pairReveal, pairConfirm, pairDone, pairAbort
     case touch = 28
+    case fastHello = 44, fastAck, fastTouch
 }
 
 enum PDWire {

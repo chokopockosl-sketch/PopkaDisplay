@@ -47,6 +47,7 @@ public final class PDHost: NSObject {
 
     private let queue = DispatchQueue(label: "popkadisplay.host.state")
     private let captureQueue = DispatchQueue(label: "popkadisplay.host.capture", qos: .userInteractive)
+    private let touchQueue = DispatchQueue(label: "popkadisplay.host.touch", qos: .userInteractive)
     private let discovery = PDDiscovery()
 
     private var installed = false
@@ -57,6 +58,18 @@ public final class PDHost: NSObject {
     private var rx: PDAEAD?
     private var txCounter: UInt64 = 0
     private var secure = false
+
+    // Dedicated fast touch flow: separate NWConnection, serial crypto queue,
+    // independent AEAD keys and packet counters from the video/control transport.
+    private var fastTx: PDAEAD?
+    private var fastRx: PDAEAD?
+    private var fastTxCounter: UInt64 = 0
+    private var fastSession: UInt16 = 0
+    private var fastLastSequence: UInt32?
+    private var fastTransportReady = false
+    private var fastReady = false
+    private var fastSourceWidth: UInt16 = 0
+    private var fastSourceHeight: UInt16 = 0
     private var forcePairing = false
     private var tabletStatic: Data?
     private var tabletEphemeral: Data?
@@ -100,9 +113,24 @@ public final class PDHost: NSObject {
             self.started = true
             self.discovery.onDatagram = { [weak self] data in self?.queue.async { self?.receive(data) } }
             self.discovery.onReady = { [weak self] in self?.queue.async { self?.sendHello() } }
+            self.discovery.onFastReady = { [weak self] in
+                self?.touchQueue.async {
+                    guard let self else { return }
+                    self.fastTransportReady = true
+                    self.sendFastHelloIfNeeded()
+                }
+            }
+            self.discovery.onFastDatagram = { [weak self] data in
+                self?.touchQueue.async { self?.receiveFast(data) }
+            }
+            self.discovery.onFastFailed = { error in
+                NSLog("[PopkaDisplayHost] fast touch transport unavailable: %@", error)
+                DispatchQueue.main.async { PDTouchCancelAll() }
+            }
             self.discovery.onConnectionFailed = { [weak self] error in
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    PDTouchCancelAll()
                     self.connectionMenuPresented = false
                     self.lastPresentedDeviceNames = nil
                     self.presentDevicePicker(self.discoveredDevices, notice: "Не удалось подключиться: \(error)")
@@ -194,6 +222,65 @@ public final class PDHost: NSObject {
         }
     }
 
+    private func sendFastHelloIfNeeded() {
+        guard fastTransportReady, !fastReady, fastSession != 0, let fastTx else { return }
+        var body = PDWriter(); body.u32(1)
+        sendFastEncrypted(.fastHello, body: body.data, using: fastTx)
+    }
+
+    private func sendFastEncrypted(_ type: PDMessage, body: Data, using cipher: PDAEAD) {
+        fastTxCounter &+= 1
+        let header = PDWire.header(type, flags: 0, session: fastSession)
+        var counter = PDWriter(); counter.u64(fastTxCounter)
+        let aad = header + counter.data
+        guard let sealed = try? cipher.seal(counter: fastTxCounter, aad: aad, plaintext: body) else { return }
+        discovery.sendFast(aad + sealed)
+    }
+
+    /// Runs on touchQueue, never on the video/control queue.
+    private func receiveFast(_ packet: Data) {
+        guard packet.count >= 32,
+              packet.pdU32(0) == PDWire.magic,
+              packet.pdU16(6) == fastSession,
+              let type = PDMessage(rawValue: packet.pdU8(4)),
+              let fastRx else { return }
+        let counter = packet.pdU64(8)
+        let aad = packet.pdSlice(0..<16)
+        guard let body = fastRx.open(counter: counter, aad: aad, sealed: packet.pdSlice(16..<packet.count)) else { return }
+
+        switch type {
+        case .fastAck:
+            guard body.count >= 4, body.pdU32(0) == 1 else { return }
+            if !fastReady {
+                fastReady = true
+                NSLog("[PopkaDisplayHost] fast touch channel ready (10 contacts)")
+            }
+        case .fastTouch:
+            guard fastReady, body.count >= 16 else { return }
+            let sequence = body.pdU32(0)
+            if let previous = fastLastSequence {
+                let advance = sequence &- previous
+                guard advance > 0, advance < 0x8000_0000 else { return }
+            }
+            fastLastSequence = sequence
+            let count = Int(body.pdU8(12))
+            guard count > 0, count <= 10, body.count >= 16 + count * 6 else { return }
+            let points = body.pdSlice(16..<(16 + count * 6))
+            let width = fastSourceWidth, height = fastSourceHeight
+            DispatchQueue.main.async {
+                let result = points.withUnsafeBytes { raw -> Int32 in
+                    guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                    return PDTouchInjectMulti(base, UInt8(count), width, height)
+                }
+                if result == 0 {
+                    NSLog("[PopkaDisplayHost] multi-touch frame was not injected (window/SPI unavailable)")
+                }
+            }
+        default:
+            break
+        }
+    }
+
     private func sendHello() {
         guard started else { return }
         var body = PDWriter()
@@ -207,6 +294,7 @@ public final class PDHost: NSObject {
         if nameBytes.count < 32 { body.bytes(Data(repeating: 0, count: 32 - nameBytes.count)) }
         let flags: UInt8 = forcePairing ? 1 : 0
         discovery.send(PDWire.packet(.hello, flags: flags, session: session, body: body.data))
+        touchQueue.async { self.sendFastHelloIfNeeded() }
     }
 
     private func rekey() {
@@ -214,6 +302,12 @@ public final class PDHost: NSObject {
         ephemeral = P256.KeyAgreement.PrivateKey()
         tx = nil; rx = nil; txCounter = 0; secure = false
         tabletEphemeral = nil
+        touchQueue.async {
+            self.fastTx = nil; self.fastRx = nil
+            self.fastTxCounter = 0; self.fastSession = 0
+            self.fastLastSequence = nil
+            self.fastReady = false
+        }
     }
 
     private func receive(_ packet: Data) {
@@ -233,7 +327,14 @@ public final class PDHost: NSObject {
             let tabletE = packet.pdSlice(100..<165)
             guard tabletKey.count == 65, tabletE.count == 65 else { return }
             tabletStatic = tabletKey
-            if secure, tabletEphemeral == tabletE { return }
+            if secure, tabletEphemeral == tabletE {
+                // Screen rotation can update MODE dimensions without changing session keys.
+                touchQueue.async {
+                    self.fastSourceWidth = width
+                    self.fastSourceHeight = height
+                }
+                return
+            }
             if status == 0, PDPairedStore.shared.contains(tabletKey), !forcePairing {
                 guard let keys = PDCrypto.sessionKeys(hostStatic: PDCrypto.identity, hostEphemeral: ephemeral,
                                                       tabletStatic: tabletKey, tabletEphemeral: tabletE, session: session) else {
@@ -245,6 +346,23 @@ public final class PDHost: NSObject {
                 txCounter = 0
                 tabletEphemeral = tabletE
                 secure = true
+
+                // Match Android Keys.hkdf: independent directional subkeys and
+                // counters keep touch traffic out of the video AEAD replay window.
+                var sessionBytes = PDWriter(); sessionBytes.u16(session)
+                let touchSalt = PDCrypto.sha256(Data("PopkaDisplay p256 touch channel v1".utf8) + sessionBytes.data)
+                let touchKeys = PDCrypto.hkdf(ikm: keys, salt: touchSalt, info: "touch keys", count: 64)
+                touchQueue.async {
+                    self.fastTx = PDAEAD(key: touchKeys.pdSlice(0..<32), direction: 3)
+                    self.fastRx = PDAEAD(key: touchKeys.pdSlice(32..<64), direction: 4)
+                    self.fastTxCounter = 0
+                    self.fastSession = self.session
+                    self.fastLastSequence = nil
+                    self.fastSourceWidth = width
+                    self.fastSourceHeight = height
+                    self.fastReady = false
+                    self.sendFastHelloIfNeeded()
+                }
                 NSLog("[PopkaDisplayHost] secure session %04x with %@ (%ux%u)", session, tabletName, width, height)
                 encoder?.requestKeyFrame()
                 return
