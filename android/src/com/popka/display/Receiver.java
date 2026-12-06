@@ -184,6 +184,8 @@ final class Receiver extends Thread implements UsbLink.Sink {
     private final ConcurrentLinkedQueue<Touch.Frame> touchFrameIn = new ConcurrentLinkedQueue<>();
     private static final class TouchRepeat { final long at; final Touch.Frame frame; TouchRepeat(long at, Touch.Frame frame) { this.at = at; this.frame = frame; } }
     private final ArrayList<TouchRepeat> touchFrameRepeat = new ArrayList<>();
+    private final boolean[] touchPointerActive = new boolean[256];
+    private final int[] touchPointerX = new int[256], touchPointerY = new int[256];
     private int touchSeq;
 
     /** Касание — из потока экрана (Touch). */
@@ -273,20 +275,73 @@ final class Receiver extends Thread implements UsbLink.Sink {
         }
     }
 
+    private Touch.Frame edgeOnly(Touch.Frame frame) {
+        int count = 0;
+        for (int i = 0; i < frame.count; i++) {
+            int phase = frame.phases[i];
+            if (phase == Touch.BEGAN || phase == Touch.ENDED || phase == Touch.CANCELLED) count++;
+        }
+        if (count == 0) return null;
+        int[] ids = new int[count], phases = new int[count], xs = new int[count], ys = new int[count];
+        for (int i = 0, o = 0; i < frame.count; i++) {
+            int phase = frame.phases[i];
+            if (phase != Touch.BEGAN && phase != Touch.ENDED && phase != Touch.CANCELLED) continue;
+            ids[o] = frame.ids[i]; phases[o] = phase; xs[o] = frame.xs[i]; ys[o] = frame.ys[i]; o++;
+        }
+        return new Touch.Frame(count, ids, phases, xs, ys, true);
+    }
+
+    private Touch.Frame stillRelevantEdges(Touch.Frame edgeFrame) {
+        int count = 0;
+        for (int i = 0; i < edgeFrame.count; i++) {
+            int id = edgeFrame.ids[i] & 0xff, phase = edgeFrame.phases[i];
+            if (phase == Touch.BEGAN) {
+                // Do not replay an old DOWN after the pointer has already moved or lifted.
+                if (touchPointerActive[id] && touchPointerX[id] == edgeFrame.xs[i] && touchPointerY[id] == edgeFrame.ys[i]) count++;
+            } else if ((phase == Touch.ENDED || phase == Touch.CANCELLED) && !touchPointerActive[id]) {
+                // A stale UP must never terminate a new contact which reused this pointer ID.
+                count++;
+            }
+        }
+        if (count == 0) return null;
+        int[] ids = new int[count], phases = new int[count], xs = new int[count], ys = new int[count];
+        for (int i = 0, o = 0; i < edgeFrame.count; i++) {
+            int id = edgeFrame.ids[i] & 0xff, phase = edgeFrame.phases[i];
+            boolean keep = phase == Touch.BEGAN
+                    ? touchPointerActive[id] && touchPointerX[id] == edgeFrame.xs[i] && touchPointerY[id] == edgeFrame.ys[i]
+                    : (phase == Touch.ENDED || phase == Touch.CANCELLED) && !touchPointerActive[id];
+            if (!keep) continue;
+            ids[o] = edgeFrame.ids[i]; phases[o] = phase; xs[o] = edgeFrame.xs[i]; ys[o] = edgeFrame.ys[i]; o++;
+        }
+        return new Touch.Frame(count, ids, phases, xs, ys, true);
+    }
+
     private void touches(long t) {
         Touch.Frame frame;
         while ((frame = touchFrameIn.poll()) != null) {
+            for (int i = 0; i < frame.count; i++) {
+                int id = frame.ids[i] & 0xff, phase = frame.phases[i];
+                touchPointerX[id] = frame.xs[i];
+                touchPointerY[id] = frame.ys[i];
+                touchPointerActive[id] = phase != Touch.ENDED && phase != Touch.CANCELLED;
+            }
             if (!haveSession || !secure || fastMac == null) continue;
             sendFastTouch(frame);
             if (frame.hasEdge) {
-                touchFrameRepeat.add(new TouchRepeat(t + 3 * MS, frame));
-                touchFrameRepeat.add(new TouchRepeat(t + 10 * MS, frame));
+                Touch.Frame edges = edgeOnly(frame);
+                if (edges != null) {
+                    touchFrameRepeat.add(new TouchRepeat(t + 3 * MS, edges));
+                    touchFrameRepeat.add(new TouchRepeat(t + 10 * MS, edges));
+                }
             }
         }
         for (int i = 0; i < touchFrameRepeat.size(); ) {
             TouchRepeat r = touchFrameRepeat.get(i);
             if (t >= r.at) {
-                if (haveSession && fastMac != null) sendFastTouch(r.frame);
+                if (haveSession && fastMac != null) {
+                    Touch.Frame relevant = stillRelevantEdges(r.frame);
+                    if (relevant != null) sendFastTouch(relevant);
+                }
                 touchFrameRepeat.remove(i);
             } else i++;
         }
@@ -656,7 +711,9 @@ final class Receiver extends Thread implements UsbLink.Sink {
         session = ses;
         haveSession = true;
         fastMac = null;
+        touchFrameIn.clear();
         touchFrameRepeat.clear();
+        Arrays.fill(touchPointerActive, false);
         synced = false; needRecover = true; needKey = true; haveNewest = false;
         for (Slot s : slots) { s.used = false; s.done = false; s.cnt = s.got = 0; }
         for (Missing m : missing) m.used = false;
