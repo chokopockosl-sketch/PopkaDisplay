@@ -68,10 +68,12 @@ static BOOL PDHIDAvailable(PDCreateHandFn *hand, PDCreateFingerFn *finger, PDApp
     static dispatch_once_t once;
     static PDCreateHandFn h; static PDCreateFingerFn f; static PDAppendFn a; static PDSetIntegerFn s;
     dispatch_once(&once, ^{
-        h = (PDCreateHandFn)dlsym(RTLD_DEFAULT, "IOHIDEventCreateDigitizerEvent");
-        f = (PDCreateFingerFn)dlsym(RTLD_DEFAULT, "IOHIDEventCreateDigitizerFingerEventWithQuality");
-        a = (PDAppendFn)dlsym(RTLD_DEFAULT, "IOHIDEventAppendEvent");
-        s = (PDSetIntegerFn)dlsym(RTLD_DEFAULT, "IOHIDEventSetIntegerValue");
+        // IOKit is not necessarily loaded into an app/extension process yet.
+        void *ioKit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY | RTLD_LOCAL);
+        h = (PDCreateHandFn)dlsym(ioKit ?: RTLD_DEFAULT, "IOHIDEventCreateDigitizerEvent");
+        f = (PDCreateFingerFn)dlsym(ioKit ?: RTLD_DEFAULT, "IOHIDEventCreateDigitizerFingerEventWithQuality");
+        a = (PDAppendFn)dlsym(ioKit ?: RTLD_DEFAULT, "IOHIDEventAppendEvent");
+        s = (PDSetIntegerFn)dlsym(ioKit ?: RTLD_DEFAULT, "IOHIDEventSetIntegerValue");
     });
     if (hand) *hand=h; if (finger) *finger=f; if (append) *append=a; if (setInt) *setInt=s;
     return h && f && a && s;
